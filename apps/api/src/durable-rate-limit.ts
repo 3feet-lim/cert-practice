@@ -24,6 +24,7 @@ type RateLimitPolicy = Readonly<{
 
 export type DurableRateLimitConfiguration = Readonly<{
   tableName: string;
+  region?: string;
   policies: Readonly<Record<RateLimitScope, RateLimitPolicy>>;
 }>;
 
@@ -123,7 +124,8 @@ export class DynamoDbRateLimiter implements RateLimitPort {
       throw new Error("RATE_LIMIT_TABLE must not be empty.");
     this.#tableName = configuration.tableName;
     this.#policies = configuration.policies;
-    this.#client = configuration.client ?? new DynamoDBClient({});
+    this.#client = configuration.client ??
+      new DynamoDBClient(configuration.region ? { region: configuration.region } : {});
     this.#now = configuration.now ?? (() => new Date());
   }
 
