@@ -76,7 +76,7 @@ resources:
     OperationsDashboard:
       Type: AWS::CloudWatch::Dashboard
       Properties:
-        DashboardName: certforge-${sls:stage}-operations
+        DashboardName: certforge-${sls:stage}-api-operations
         DashboardBody:
           Fn::Sub: |
             {"widgets":[
