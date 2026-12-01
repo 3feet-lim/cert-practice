@@ -1,1 +1,1 @@
-export { handler } from "../../apps/api/src/lambda.js";
+export { practiceRetentionHandler } from "../../apps/api/src/retention.js";

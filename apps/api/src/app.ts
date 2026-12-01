@@ -81,7 +81,7 @@ export type CreateAppDependencies = AuthenticationDependencies & {
   lifecycle?: LifecycleServices;
   /** Durable shared limiter supplied by the production composition root. */
   rateLimit?: RateLimitPort;
-  /** Trusted client address resolver supplied by the API Gateway/Lambda adapter. */
+  /** Trusted client address resolver for the CloudFront-fronted Web Function. */
   clientIp?: (context: Context<ApiEnvironment>) => string | undefined;
   /** Injected structured telemetry sink; this module never configures a log transport. */
   telemetry?: TelemetryPort;
@@ -738,5 +738,5 @@ export function createApp(
   return created;
 }
 
-/** Public health-only bootstrap retained for Lambda and existing probe callers. */
+/** Public health-only app used for local runs and existing probe callers. */
 export const app = createApp();

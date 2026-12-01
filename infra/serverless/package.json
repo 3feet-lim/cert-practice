@@ -3,16 +3,14 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "package:dev": "node ./run-serverless.mjs package --stage dev --region ap-northeast-2",
-    "offline:dev": "node ./run-local-serverless.mjs",
-    "deploy:dev": "node ./run-serverless.mjs deploy --stage dev --region ap-northeast-2",
+    "package:dev": "serverless package --stage dev --region ap-northeast-2",
+    "deploy:dev": "serverless deploy --stage dev --region ap-northeast-2",
     "remove:dev": "serverless remove --stage dev --region ap-northeast-2"
   },
   "dependencies": {
     "@cert-forge/api": "workspace:*"
   },
   "devDependencies": {
-    "serverless": "4.41.1",
-    "serverless-offline": "14.8.2"
+    "serverless": "4.47.0"
   }
 }

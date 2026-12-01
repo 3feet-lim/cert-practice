@@ -14,7 +14,7 @@ import { CryptoUuidFactory } from "./adapters/crypto-random.js";
 import {
   DynamoDbRateLimiter,
   parseDurableRateLimitPolicies,
-  trustedApiGatewayClientIp,
+  trustedCloudFrontClientIp,
 } from "./durable-rate-limit.js";
 import { createApiSecurityConfiguration } from "./security.js";
 import {
@@ -73,7 +73,8 @@ export function productionConfigurationFromEnvironment(
   return Object.freeze({
     stage,
     dsqlEndpoint: required(environment, "DSQL_ENDPOINT"),
-    dsqlRegion: optional(environment, "DSQL_REGION") ?? required(environment, "AWS_REGION"),
+    dsqlRegion:
+      optional(environment, "DSQL_REGION") ?? required(environment, "AWS_REGION"),
     dsqlDatabase: optional(environment, "DSQL_DATABASE"),
     dsqlUser: optional(environment, "DSQL_USER"),
     cognitoIssuer: required(environment, "COGNITO_ISSUER"),
@@ -169,7 +170,7 @@ export async function createProductionComposition(
         lifecycle,
         importService,
         rateLimit,
-        clientIp: trustedApiGatewayClientIp,
+        clientIp: trustedCloudFrontClientIp,
         telemetry,
       },
       security,
@@ -202,7 +203,7 @@ export async function createProductionComposition(
 
 let cachedComposition: Promise<ProductionComposition> | undefined;
 
-/** Reuses the authenticated DSQL pool and application graph across Lambda warm invocations. */
+/** Reuses the authenticated DSQL pool and application graph for the life of the process. */
 export function productionComposition(): Promise<ProductionComposition> {
   if (cachedComposition) return cachedComposition;
   cachedComposition = createProductionComposition().catch((error: unknown) => {

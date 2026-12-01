@@ -81,31 +81,28 @@ export function parseDurableRateLimitPolicies(
 }
 
 /**
- * Gets an address only from the Lambda adapter's API Gateway request context.
- * It deliberately never reads X-Forwarded-For: that header is browser
- * controlled once it reaches application code.
+ * Behind CloudFront, X-Forwarded-For ends with "<viewer>, <cloudfront>": CloudFront
+ * appends the viewer address and the Web Function endpoint appends CloudFront's.
+ * Only that second-to-last entry is trusted; earlier entries are client supplied.
  */
-export function resolveTrustedApiGatewayClientIp(
-  requestContext: unknown,
+export function resolveTrustedCloudFrontClientIp(
+  forwardedFor: string | undefined,
 ): string | undefined {
-  if (!requestContext || typeof requestContext !== "object") return undefined;
-  const http = (requestContext as { http?: unknown }).http;
-  if (!http || typeof http !== "object") return undefined;
-  const sourceIp = (http as { sourceIp?: unknown }).sourceIp;
-  return typeof sourceIp === "string" && isIP(sourceIp) !== 0 ? sourceIp : undefined;
+  const addresses = (forwardedFor ?? "").split(",").map((entry) => entry.trim());
+  if (addresses.length < 2) return undefined;
+  const viewer = addresses[addresses.length - 2];
+  return viewer && isIP(viewer) !== 0 ? viewer : undefined;
 }
 
-/** Reads the adapter-provided API Gateway context that Hono stores on c.env. */
-export function trustedApiGatewayClientIp(
+export function trustedCloudFrontClientIp(
   context: Context<ApiEnvironment>,
 ): string | undefined {
-  const environment = context.env as unknown as { requestContext?: unknown };
-  return resolveTrustedApiGatewayClientIp(environment.requestContext);
+  return resolveTrustedCloudFrontClientIp(context.req.header("x-forwarded-for"));
 }
 
 /**
  * A DynamoDB transaction increments both the authenticated actor bucket and,
- * when available, the API Gateway source-IP bucket. Fixed window IDs make
+ * when available, the CloudFront viewer-IP bucket. Fixed window IDs make
  * expiry reset-free; DynamoDB TTL only reclaims old rows and is never used for
  * enforcement. A transaction keeps the two dimensions all-or-nothing across
  * Lambda execution environments.
@@ -124,7 +121,8 @@ export class DynamoDbRateLimiter implements RateLimitPort {
       throw new Error("RATE_LIMIT_TABLE must not be empty.");
     this.#tableName = configuration.tableName;
     this.#policies = configuration.policies;
-    this.#client = configuration.client ??
+    this.#client =
+      configuration.client ??
       new DynamoDBClient(configuration.region ? { region: configuration.region } : {});
     this.#now = configuration.now ?? (() => new Date());
   }

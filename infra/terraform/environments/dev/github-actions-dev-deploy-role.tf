@@ -18,6 +18,14 @@ locals {
   github_actions_dev_bucket_name          = var.serverless_stack_exists ? data.aws_cloudformation_stack.serverless_dev[0].outputs["ServerlessDeploymentBucketName"] : "serverless-framework-deployments-${var.aws_region}-placeholder"
   github_actions_dev_bucket_arn           = "arn:${data.aws_partition.current.partition}:s3:::${local.github_actions_dev_bucket_name}"
   github_actions_dev_framework_bucket_arn = "arn:${data.aws_partition.current.partition}:s3:::serverless-framework-deployments-${var.aws_region}-*"
+
+  github_actions_dev_web_stack_name           = "${var.service_name}-web-api-dev"
+  github_actions_dev_web_stack_arn            = "arn:${data.aws_partition.current.partition}:cloudformation:${var.web_api_region}:${data.aws_caller_identity.current.account_id}:stack/${local.github_actions_dev_web_stack_name}/*"
+  github_actions_dev_web_change_set_arn       = "arn:${data.aws_partition.current.partition}:cloudformation:${var.web_api_region}:${data.aws_caller_identity.current.account_id}:changeSet/*/*"
+  github_actions_dev_web_function_arn         = "arn:${data.aws_partition.current.partition}:lambda:${var.web_api_region}:${data.aws_caller_identity.current.account_id}:web-function/${var.service_name}-dev-*"
+  github_actions_dev_web_log_group_arn        = "arn:${data.aws_partition.current.partition}:logs:${var.web_api_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/web/${var.service_name}-dev-*"
+  github_actions_dev_web_framework_bucket_arn = "arn:${data.aws_partition.current.partition}:s3:::serverless-framework-deployments-${var.web_api_region}-*"
+  github_actions_dev_deploy_regions           = [var.aws_region, var.web_api_region]
 }
 
 resource "aws_iam_openid_connect_provider" "github_actions" {
@@ -94,17 +102,19 @@ data "aws_iam_policy_document" "github_actions_dev_deploy" {
     resources = [
       local.github_actions_dev_stack_arn,
       local.github_actions_dev_change_set_arn,
+      local.github_actions_dev_web_stack_arn,
+      local.github_actions_dev_web_change_set_arn,
     ]
 
     condition {
       test     = "StringEquals"
       variable = "aws:RequestedRegion"
-      values   = [var.aws_region]
+      values   = local.github_actions_dev_deploy_regions
     }
   }
 
   # ValidateTemplate has no resource-level IAM model. Its requested region is
-  # nevertheless fixed to the dev deployment region.
+  # nevertheless fixed to the dev deployment regions.
   statement {
     sid       = "ValidateDevServerlessTemplate"
     actions   = ["cloudformation:ValidateTemplate"]
@@ -113,7 +123,7 @@ data "aws_iam_policy_document" "github_actions_dev_deploy" {
     condition {
       test     = "StringEquals"
       variable = "aws:RequestedRegion"
-      values   = [var.aws_region]
+      values   = local.github_actions_dev_deploy_regions
     }
   }
 
@@ -144,6 +154,8 @@ data "aws_iam_policy_document" "github_actions_dev_deploy" {
     resources = [
       local.github_actions_dev_framework_bucket_arn,
       "${local.github_actions_dev_framework_bucket_arn}/*",
+      local.github_actions_dev_web_framework_bucket_arn,
+      "${local.github_actions_dev_web_framework_bucket_arn}/*",
     ]
   }
 
@@ -182,25 +194,60 @@ data "aws_iam_policy_document" "github_actions_dev_deploy" {
     sid = "ManageDevLambdaFunctions"
     actions = [
       "lambda:AddPermission",
-      "lambda:CreateAlias",
       "lambda:CreateFunction",
-      "lambda:DeleteAlias",
       "lambda:DeleteFunction",
-      "lambda:GetAlias",
       "lambda:GetFunction",
       "lambda:GetFunctionConfiguration",
       "lambda:GetPolicy",
-      "lambda:ListAliases",
       "lambda:ListVersionsByFunction",
       "lambda:PublishVersion",
       "lambda:RemovePermission",
       "lambda:TagResource",
       "lambda:UntagResource",
-      "lambda:UpdateAlias",
       "lambda:UpdateFunctionCode",
       "lambda:UpdateFunctionConfiguration",
     ]
     resources = [local.github_actions_dev_function_arn]
+  }
+
+  statement {
+    sid = "ManageDevWebFunction"
+    actions = [
+      "lambda:CreateWebFunction",
+      "lambda:CreateWebFunctionEndpoint",
+      "lambda:CreateWebFunctionRevision",
+      "lambda:DeleteResourcePolicy",
+      "lambda:DeleteWebFunction",
+      "lambda:DeleteWebFunctionEndpoint",
+      "lambda:DeleteWebFunctionRevision",
+      "lambda:GetResourcePolicy",
+      "lambda:GetWebFunction",
+      "lambda:GetWebFunctionEndpoint",
+      "lambda:GetWebFunctionRevision",
+      "lambda:ListTags",
+      "lambda:ListWebFunctionEndpoints",
+      "lambda:ListWebFunctionRevisions",
+      "lambda:PutResourcePolicy",
+      "lambda:TagResource",
+      "lambda:UntagResource",
+      "lambda:UpdateWebFunctionEndpoint",
+    ]
+    resources = [
+      local.github_actions_dev_web_function_arn,
+      "${local.github_actions_dev_web_function_arn}/*",
+    ]
+  }
+
+  statement {
+    sid       = "ListDevWebFunctions"
+    actions   = ["lambda:ListWebFunctions"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = [var.web_api_region]
+    }
   }
 
   statement {
@@ -213,21 +260,91 @@ data "aws_iam_policy_document" "github_actions_dev_deploy" {
       "logs:TagResource",
       "logs:UntagResource",
     ]
-    resources = [local.github_actions_dev_log_group_arn]
+    resources = [
+      local.github_actions_dev_log_group_arn,
+      local.github_actions_dev_web_log_group_arn,
+    ]
   }
 
-  # API Gateway v2 ARNs do not include an account ID. Scope its management API
-  # to the configured deployment region; the surrounding CloudFormation stack
-  # ARN remains account-specific.
+  # The Serverless custom domain creates its own CloudFront distribution and
+  # origin access control, whose ARNs are unknown before creation.
+  statement {
+    sid = "ManageDevWebApiDistribution"
+    actions = [
+      "cloudfront:CreateDistribution",
+      "cloudfront:CreateOriginAccessControl",
+      "cloudfront:DeleteDistribution",
+      "cloudfront:DeleteOriginAccessControl",
+      "cloudfront:GetDistribution",
+      "cloudfront:GetOriginAccessControl",
+      "cloudfront:TagResource",
+      "cloudfront:UpdateDistribution",
+      "cloudfront:UpdateOriginAccessControl",
+    ]
+    resources = [
+      "arn:${data.aws_partition.current.partition}:cloudfront::${data.aws_caller_identity.current.account_id}:distribution/*",
+      "arn:${data.aws_partition.current.partition}:cloudfront::${data.aws_caller_identity.current.account_id}:origin-access-control/*",
+    ]
+  }
+
+  statement {
+    sid    = "KeepTerraformWebDistributionReadOnly"
+    effect = "Deny"
+    actions = [
+      "cloudfront:DeleteDistribution",
+      "cloudfront:UpdateDistribution",
+    ]
+    resources = [aws_cloudfront_distribution.web.arn]
+  }
+
+  statement {
+    sid = "ManageDevWebApiCertificate"
+    actions = [
+      "acm:AddTagsToCertificate",
+      "acm:DescribeCertificate",
+      "acm:ListCertificates",
+      "acm:RequestCertificate",
+    ]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = ["us-east-1"]
+    }
+  }
+
+  statement {
+    sid       = "FindDevWebApiHostedZone"
+    actions   = ["route53:GetChange", "route53:ListHostedZones"]
+    resources = ["*"]
+  }
+
+  dynamic "statement" {
+    for_each = data.aws_route53_zone.web
+    content {
+      sid = "ManageDevWebApiRecords"
+      actions = [
+        "route53:ChangeResourceRecordSets",
+        "route53:ListResourceRecordSets",
+      ]
+      resources = [statement.value.arn]
+    }
+  }
+
+  # CloudFormation deletes the former HTTP API from the Seoul stack, and the
+  # Serverless custom domain checks that the hostname is not an API Gateway domain.
   statement {
     sid = "ManageDevHttpApi"
     actions = [
       "apigateway:DELETE",
       "apigateway:GET",
-      "apigateway:PATCH",
-      "apigateway:POST",
     ]
-    resources = ["arn:${data.aws_partition.current.partition}:apigateway:${var.aws_region}::/apis/*"]
+    resources = [
+      "arn:${data.aws_partition.current.partition}:apigateway:${var.aws_region}::/apis/*",
+      "arn:${data.aws_partition.current.partition}:apigateway:${var.web_api_region}::/domainnames",
+      "arn:${data.aws_partition.current.partition}:apigateway:${var.web_api_region}::/domainnames/*",
+    ]
   }
 
   statement {
@@ -245,7 +362,7 @@ data "aws_iam_policy_document" "github_actions_dev_deploy" {
   }
 
   # CloudWatch alarm and dashboard APIs do not support resource-level IAM
-  # scoping; constrain them to the Terraform-known deployment region.
+  # scoping; constrain them to the Terraform-known deployment regions.
   statement {
     sid = "ManageDevObservability"
     actions = [
@@ -261,7 +378,7 @@ data "aws_iam_policy_document" "github_actions_dev_deploy" {
     condition {
       test     = "StringEquals"
       variable = "aws:RequestedRegion"
-      values   = [var.aws_region]
+      values   = local.github_actions_dev_deploy_regions
     }
   }
 
@@ -279,8 +396,9 @@ data "aws_iam_policy_document" "github_actions_dev_deploy" {
 
   # Serverless Framework reads its framework-managed deployment parameter
   # (/serverless-framework/deployment/s3-bucket) before deploying. Restrict the
-  # wildcard to this account and deployment region while allowing all parameter
-  # names so framework-managed paths remain deployable.
+  # wildcard to this account and the data region while allowing all parameter
+  # names so framework-managed paths remain deployable; the Web Function region
+  # only exposes the framework's own parameters.
   statement {
     sid = "ReadDevDeploymentInputs"
     actions = [
@@ -288,6 +406,7 @@ data "aws_iam_policy_document" "github_actions_dev_deploy" {
     ]
     resources = [
       "arn:${data.aws_partition.current.partition}:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/*",
+      "arn:${data.aws_partition.current.partition}:ssm:${var.web_api_region}:${data.aws_caller_identity.current.account_id}:parameter/serverless-framework/*",
     ]
   }
 
