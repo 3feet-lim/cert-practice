@@ -64,10 +64,16 @@ variable "web_hosted_zone_name" {
   nullable    = true
 }
 
-variable "api_origin" {
-  description = "Optional HTTPS API origin published for browser configuration."
+variable "web_api_region" {
+  description = "AWS region that runs the API Web Function until Web Functions launch in aws_region."
   type        = string
-  default     = null
+  default     = "ap-northeast-1"
+}
+
+variable "api_origin" {
+  description = "HTTPS API origin served by the Web Function's CloudFront domain."
+  type        = string
+  default     = "https://api.certforge.stellan.in"
   nullable    = true
 
   validation {

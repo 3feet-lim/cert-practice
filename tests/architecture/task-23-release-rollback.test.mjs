@@ -7,7 +7,7 @@ import test from "node:test";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const source = async (relativePath) => readFile(`${root}/${relativePath}`, "utf8");
 
-test("Task 23.6 release automation orders expand migration, unpublished smoke, alias switch, web deployment, catalog commit, and post-deploy smoke", async () => {
+test("Task 23.6 release automation orders expand migration, Web Function deploy and smoke, web deployment, jobs deploy, catalog commit, and post-deploy smoke", async () => {
   const [script, packageJson, dbPackage] = await Promise.all([
     source("scripts/release-automation.mjs"),
     source("package.json"),
@@ -28,15 +28,14 @@ test("Task 23.6 release automation orders expand migration, unpublished smoke, a
   );
   assert.match(
     script,
-    /runMigrations\(endpoint, region\);[\s\S]*?deployLambda\([\s\S]*?invokeUnpublishedVersion\([\s\S]*?ensureLiveAlias\([\s\S]*?bindApiGatewayToAlias\([\s\S]*?deployWebAssets\([\s\S]*?catalogCommit\([\s\S]*?runDeployedSmoke\(/,
+    /runMigrations\(endpoint, region\);[\s\S]*?servingRevision\([\s\S]*?deployServerless\("infra\/serverless-web"[\s\S]*?runDeployedSmoke\([\s\S]*?deployWebAssets\([\s\S]*?deployServerless\("infra\/serverless"[\s\S]*?catalogCommit\([\s\S]*?runDeployedSmoke\(/,
   );
-  assert.match(script, /--qualifier",\n      version/);
-  assert.match(script, /--name",\n      "live"/);
+  assert.match(script, /"lambda-web",\s*\n\s*"list-web-function-endpoints"/);
   assert.match(script, /releases\/\$\{id\}\/web/);
   assert.match(script, /cloudfront",\n    "create-invalidation"/);
   assert.match(script, /\/v1\/admin\/imports\/dry-run/);
   assert.match(script, /\/v1\/admin\/imports\/commit/);
-  assert.match(script, /previousAliasVersion/);
+  assert.match(script, /previousRevisionId/);
 });
 
 test("Task 23.6 rollback restores recorded API and web state, requires a validated catalog, and never edits immutable attempts or snapshots", async () => {
@@ -46,8 +45,9 @@ test("Task 23.6 rollback restores recorded API and web state, requires a validat
   assert.match(script, /readManifest\(bucket, region, options\.releaseId\)/);
   assert.match(
     script,
-    /ensureLiveAlias\([\s\S]*?manifest\.lambda\.previousAliasVersion/,
+    /pinRevision\(options\.stage, manifest\.webFunction\.previousRevisionId\)/,
   );
+  assert.match(script, /"--auto-deployment-mode",\s*\n\s*"Disabled"/);
   assert.match(
     script,
     /restoreWebAssets\(bucket, region, manifest\.web\.previousVersions\)/,

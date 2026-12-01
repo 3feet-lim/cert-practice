@@ -92,26 +92,28 @@ async function validatePlans() {
 }
 
 function validateServerlessPackage() {
-  const lambdaRoleArn = requiredEnvironment("CERTFORGE_LAMBDA_ROLE_ARN");
-  const databaseEndpoint = requiredEnvironment("CERTFORGE_DSQL_ENDPOINT");
-  execute(
-    "pnpm",
-    [
-      "--dir",
-      "infra/serverless",
-      "exec",
-      "node",
-      "run-serverless.mjs",
-      "package",
-      "--stage",
-      process.env.CERTFORGE_INFRA_STAGE ?? "dev",
-      "--region",
-      process.env.AWS_REGION ?? "ap-northeast-2",
-      `--param=lambdaRoleArn=${lambdaRoleArn}`,
-      `--param=databaseEndpoint=${databaseEndpoint}`,
-    ],
-    { env: { SERVERLESS_ACCESS_KEY: requiredEnvironment("SERVERLESS_ACCESS_KEY") } },
-  );
+  const stage = process.env.CERTFORGE_INFRA_STAGE ?? "dev";
+  const env = { SERVERLESS_ACCESS_KEY: requiredEnvironment("SERVERLESS_ACCESS_KEY") };
+  for (const [directory, region] of [
+    ["infra/serverless-web", "ap-northeast-1"],
+    ["infra/serverless", "ap-northeast-2"],
+  ]) {
+    execute(
+      "pnpm",
+      [
+        "--dir",
+        directory,
+        "exec",
+        "serverless",
+        "package",
+        "--stage",
+        stage,
+        "--region",
+        region,
+      ],
+      { env },
+    );
+  }
 }
 
 await validateTerraform();

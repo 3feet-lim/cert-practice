@@ -45,51 +45,34 @@ test("Task 21 package validation is report-gated and uses only explicitly suppli
     packageJson,
     /"infra:package": "node scripts\/validate-infrastructure\.mjs --package"/,
   );
-  for (const variable of [
-    "CERTFORGE_LAMBDA_ROLE_ARN",
-    "CERTFORGE_DSQL_ENDPOINT",
-    "SERVERLESS_ACCESS_KEY",
-  ]) {
-    assert.match(command, new RegExp(`requiredEnvironment\\("${variable}"\\)`));
-  }
-  assert.match(command, /"run-serverless\.mjs"/);
-  assert.match(command, /`--param=lambdaRoleArn=\$\{lambdaRoleArn\}`/);
-  assert.match(command, /`--param=databaseEndpoint=\$\{databaseEndpoint\}`/);
+  assert.match(command, /requiredEnvironment\("SERVERLESS_ACCESS_KEY"\)/);
+  assert.match(command, /\["infra\/serverless-web", "ap-northeast-1"\]/);
+  assert.match(command, /\["infra\/serverless", "ap-northeast-2"\]/);
+  assert.match(command, /"exec",\s*"serverless",\s*"package"/);
 });
 
-test("Task 21 local validation uses Serverless Offline without workflow automation", async () => {
-  const [packageJson, serverlessPackage, serverlessConfig, runner, localHealth] =
-    await Promise.all([
-      source("package.json"),
-      source("infra/serverless/package.json"),
-      source("infra/serverless/serverless.yml"),
-      source("infra/serverless/run-local-serverless.mjs"),
-      source("scripts/local-api-health.mjs"),
-    ]);
+test("Task 21 local validation runs the Web Function server without workflow automation", async () => {
+  const [packageJson, server, localHealth] = await Promise.all([
+    source("package.json"),
+    source("apps/api/src/server.ts"),
+    source("scripts/local-api-health.mjs"),
+  ]);
 
   assert.match(
     packageJson,
-    /"api:local": "pnpm --dir infra\/serverless run offline:dev"/,
+    /"api:local": "pnpm --filter @cert-forge\/api build && CERTFORGE_LOCAL_EMULATION=true node/,
   );
+  assert.match(packageJson, /apps\/api\/dist\/server\.js/);
   assert.match(
     packageJson,
     /"api:local:health": "node scripts\/local-api-health\.mjs"/,
   );
-  assert.match(serverlessPackage, /"serverless-offline": "14\.8\.2"/);
-  assert.match(
-    serverlessPackage,
-    /"offline:dev": "node \.\/run-local-serverless\.mjs"/,
-  );
-  assert.match(serverlessConfig, /plugins:\s*\n\s*- serverless-offline/);
-  assert.match(serverlessConfig, /noPrependStageInUrl: true/);
-  assert.match(serverlessConfig, /ignoreJWTSignature: true/);
-  assert.match(serverlessConfig, /CERTFORGE_LOCAL_EMULATION/);
-  assert.match(runner, /CERTFORGE_LOCAL_EMULATION: "true"/);
-  assert.match(runner, /"offline", "start"/);
+  assert.match(server, /CERTFORGE_LOCAL_EMULATION === "true"/);
+  assert.match(server, /AWS_LAMBDA_HTTP_ENDPOINT/);
   assert.match(localHealth, /\/v1\/health/);
 });
 
-test("Task 21 deployed smoke resolves a stack HttpApiUrl by default and keeps overrides optional", async () => {
+test("Task 21 deployed smoke resolves the SSM api-origin by default and keeps overrides optional", async () => {
   const [packageJson, smoke] = await Promise.all([
     source("package.json"),
     source("scripts/deployed-infrastructure-smoke.mjs"),
@@ -106,9 +89,8 @@ test("Task 21 deployed smoke resolves a stack HttpApiUrl by default and keeps ov
     smoke,
     /CERTFORGE_REGION \?\? process\.env\.AWS_REGION \?\? "ap-northeast-2"/,
   );
-  assert.match(smoke, /certforge-api-\$\{stage\}/);
-  assert.match(smoke, /"cloudformation",\s*\n\s*"describe-stacks"/);
-  assert.match(smoke, /OutputKey === "HttpApiUrl"/);
+  assert.match(smoke, /\/certforge\/\$\{stage\}\/api-origin/);
+  assert.match(smoke, /"ssm",\s*\n\s*"get-parameter"/);
   assert.match(smoke, /Health endpoint returned/);
   assert.match(smoke, /strict-transport-security/);
   assert.match(smoke, /if \(!webOrigin\) return/);

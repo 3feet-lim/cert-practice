@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const allowedStages = new Set(["dev", "prod"]);
-const manifestSchemaVersion = 1;
+const manifestSchemaVersion = 2;
+const dataRegion = "ap-northeast-2";
+const webApiRegion = "ap-northeast-1";
 
 function usage() {
   return [
@@ -17,7 +19,7 @@ function usage() {
     "",
     "Required environment for release/catalog operations:",
     "  CERTFORGE_ADMIN_TOKEN (approved administrator Cognito ID token)",
-    "  CERTFORGE_API_ORIGIN (optional HTTPS API origin; discovered from API Gateway when omitted)",
+    "  CERTFORGE_API_ORIGIN (optional HTTPS API origin; read from SSM api-origin when omitted)",
     "  SERVERLESS_ACCESS_KEY (Serverless v4 CLI credential)",
   ].join("\n");
 }
@@ -134,242 +136,62 @@ function ssmParameter(stage, name) {
   ]).trim();
 }
 
-function apiName(stage) {
-  return `certforge-api-${stage}`;
+function webFunctionName(stage) {
+  return `certforge-${stage}-api-web`;
 }
 
-function functionName(stage) {
-  return `certforge-${stage}-api`;
+function apiOrigin(stage) {
+  return httpsOrigin(
+    process.env.CERTFORGE_API_ORIGIN ?? ssmParameter(stage, "api-origin"),
+    "API origin",
+  );
 }
 
-function discoverApi(stage, region) {
-  const response = awsJson(["apigatewayv2", "get-apis", "--region", region]);
-  const api = response.Items?.find((item) => item.Name === apiName(stage));
-  if (!api?.ApiId || !api.ApiEndpoint)
-    throw new Error(`Unable to find API Gateway HTTP API ${apiName(stage)}.`);
-  return {
-    id: api.ApiId,
-    origin: httpsOrigin(api.ApiEndpoint, "API Gateway endpoint"),
-  };
-}
-
-function latestPublishedVersion(stage, region) {
+function webFunctionEndpoint(stage) {
   const response = awsJson([
-    "lambda",
-    "list-versions-by-function",
+    "lambda-web",
+    "list-web-function-endpoints",
     "--function-name",
-    functionName(stage),
+    webFunctionName(stage),
     "--region",
-    region,
+    webApiRegion,
   ]);
-  const versions = (response.Versions ?? [])
-    .map((entry) => entry.Version)
-    .filter((version) => version && version !== "$LATEST")
-    .sort((left, right) => Number(left) - Number(right));
-  const version = versions.at(-1);
-  if (!version)
-    throw new Error(`No published Lambda version exists for ${functionName(stage)}.`);
-  return version;
+  const [endpoint, ...others] = response.endpoints ?? [];
+  if (!endpoint?.endpointName || others.length > 0)
+    throw new Error(`Expected exactly one endpoint on ${webFunctionName(stage)}.`);
+  return endpoint;
 }
 
-function aliasState(stage, region) {
+function servingRevision(stage) {
   try {
-    const alias = awsJson([
-      "lambda",
-      "get-alias",
-      "--function-name",
-      functionName(stage),
-      "--name",
-      "live",
-      "--region",
-      region,
-    ]);
-    return { version: alias.FunctionVersion, arn: alias.AliasArn };
+    const weights = webFunctionEndpoint(stage).revisionWeights ?? [];
+    return weights.find((entry) => entry.weight === 100)?.revisionId ?? null;
   } catch (error) {
     if (String(error).includes("ResourceNotFoundException")) return null;
     throw error;
   }
 }
 
-function invokeUnpublishedVersion(stage, region, version, webOrigin) {
-  const payload = JSON.stringify({
-    version: "2.0",
-    routeKey: "GET /v1/health",
-    rawPath: "/v1/health",
-    rawQueryString: "",
-    headers: {
-      host: "release-smoke.invalid",
-      origin: webOrigin,
-      "x-forwarded-proto": "https",
-    },
-    requestContext: {
-      accountId: "release-smoke",
-      apiId: "release-smoke",
-      domainName: "release-smoke.invalid",
-      domainPrefix: "release-smoke",
-      http: {
-        method: "GET",
-        path: "/v1/health",
-        protocol: "HTTP/1.1",
-        sourceIp: "127.0.0.1",
-        userAgent: "certforge-release-smoke",
-      },
-      requestId: "release-smoke",
-      routeKey: "GET /v1/health",
-      stage: "$default",
-      time: "01/Jan/2026:00:00:00 +0000",
-      timeEpoch: 1767225600000,
-    },
-    isBase64Encoded: false,
-  });
-  const temporaryDirectory = spawnSync("mktemp", ["-d"], {
-    encoding: "utf8",
-  }).stdout.trim();
-  if (!temporaryDirectory)
-    throw new Error("Could not create temporary Lambda smoke directory.");
-  try {
-    const input = join(temporaryDirectory, "event.json");
-    const output = join(temporaryDirectory, "response.json");
-    run("node", [
-      "-e",
-      `require('node:fs').writeFileSync(process.argv[1], process.argv[2])`,
-      input,
-      payload,
-    ]);
-    aws([
-      "lambda",
-      "invoke",
-      "--function-name",
-      functionName(stage),
-      "--qualifier",
-      version,
-      "--region",
-      region,
-      "--cli-binary-format",
-      "raw-in-base64-out",
-      "--payload",
-      `fileb://${input}`,
-      output,
-    ]);
-    const response = JSON.parse(
-      run("node", [
-        "-e",
-        `process.stdout.write(require('node:fs').readFileSync(process.argv[1], 'utf8'))`,
-        output,
-      ]),
-    );
-    const body = JSON.parse(response.body ?? "{}");
-    if (response.statusCode !== 200 || body?.data?.status !== "ok")
-      throw new Error(`Unpublished Lambda ${version} failed health smoke.`);
-  } finally {
-    run("rm", ["-rf", temporaryDirectory]);
-  }
-}
-
-function ensureLiveAlias(stage, region, version) {
-  const previous = aliasState(stage, region);
-  if (previous) {
-    aws([
-      "lambda",
-      "update-alias",
-      "--function-name",
-      functionName(stage),
-      "--name",
-      "live",
-      "--function-version",
-      version,
-      "--region",
-      region,
-    ]);
-  } else {
-    aws([
-      "lambda",
-      "create-alias",
-      "--function-name",
-      functionName(stage),
-      "--name",
-      "live",
-      "--function-version",
-      version,
-      "--description",
-      "CertForge live release alias",
-      "--region",
-      region,
-    ]);
-  }
-  const functionData = awsJson([
-    "lambda",
-    "get-function",
+function updateEndpoint(stage, routing) {
+  const { endpointName } = webFunctionEndpoint(stage);
+  const target = [
     "--function-name",
-    functionName(stage),
+    webFunctionName(stage),
+    "--endpoint-name",
+    endpointName,
     "--region",
-    region,
-  ]);
-  return {
-    previousVersion: previous?.version ?? null,
-    functionArn: functionData.Configuration.FunctionArn,
-  };
+    webApiRegion,
+  ];
+  aws(["lambda-web", "update-web-function-endpoint", ...target, ...routing]);
+  aws(["lambda-web", "wait", "web-function-endpoint-updated", ...target]);
 }
 
-function bindApiGatewayToAlias(stage, region, apiId, functionArn) {
-  const accountId = awsJson(["sts", "get-caller-identity", "--region", region]).Account;
-  const sourceArn = `arn:aws:execute-api:${region}:${accountId}:${apiId}/*/*/*`;
-  const statementId = "api-gateway-live-alias";
-  let policy = null;
-  try {
-    policy = awsJson([
-      "lambda",
-      "get-policy",
-      "--function-name",
-      functionName(stage),
-      "--qualifier",
-      "live",
-      "--region",
-      region,
-    ]);
-  } catch (error) {
-    if (!String(error).includes("ResourceNotFoundException")) throw error;
-  }
-  const statements = policy ? (JSON.parse(policy.Policy).Statement ?? []) : [];
-  if (!statements.some((statement) => statement.Sid === statementId)) {
-    aws([
-      "lambda",
-      "add-permission",
-      "--function-name",
-      functionName(stage),
-      "--qualifier",
-      "live",
-      "--statement-id",
-      statementId,
-      "--action",
-      "lambda:InvokeFunction",
-      "--principal",
-      "apigateway.amazonaws.com",
-      "--source-arn",
-      sourceArn,
-      "--region",
-      region,
-    ]);
-  }
-  const integrations =
-    awsJson(["apigatewayv2", "get-integrations", "--api-id", apiId, "--region", region])
-      .Items ?? [];
-  const integration = integrations.find((entry) =>
-    entry.IntegrationUri?.includes(functionArn),
-  );
-  if (!integration?.IntegrationId)
-    throw new Error(`Unable to find Lambda integration for ${functionName(stage)}.`);
-  aws([
-    "apigatewayv2",
-    "update-integration",
-    "--api-id",
-    apiId,
-    "--integration-id",
-    integration.IntegrationId,
-    "--integration-uri",
-    `${functionArn}:live`,
-    "--region",
-    region,
+function pinRevision(stage, revisionId) {
+  updateEndpoint(stage, [
+    "--auto-deployment-mode",
+    "Disabled",
+    "--revision-weights",
+    JSON.stringify([{ revisionId, weight: 100 }]),
   ]);
 }
 
@@ -581,75 +403,69 @@ function runMigrations(endpoint, region) {
   });
 }
 
-function deployLambda(stage, region, roleArn, endpoint) {
-  requiredEnvironment("SERVERLESS_ACCESS_KEY");
+function deployServerless(directory, stage, region) {
   run("pnpm", [
     "--dir",
-    "infra/serverless",
+    directory,
     "exec",
-    "node",
-    "run-serverless.mjs",
+    "serverless",
     "deploy",
     "--stage",
     stage,
     "--region",
     region,
-    `--param=lambdaRoleArn=${roleArn}`,
-    `--param=databaseEndpoint=${endpoint}`,
   ]);
 }
 
 async function release(options) {
-  const region = process.env.AWS_REGION ?? "ap-northeast-2";
+  requiredEnvironment("SERVERLESS_ACCESS_KEY");
+  const region = dataRegion;
   const id = releaseId();
-  const [endpoint, roleArn, bucket, distributionId, webOrigin] = [
+  const [endpoint, bucket, distributionId, webOrigin] = [
     ssmParameter(options.stage, "dsql-endpoint"),
-    ssmParameter(options.stage, "lambda-role-arn"),
     ssmParameter(options.stage, "web-bucket-name"),
     ssmParameter(options.stage, "cloudfront-distribution-id"),
     httpsOrigin(ssmParameter(options.stage, "web-origin"), "web-origin SSM parameter"),
   ];
-  const api = process.env.CERTFORGE_API_ORIGIN
-    ? {
-        ...discoverApi(options.stage, region),
-        origin: httpsOrigin(process.env.CERTFORGE_API_ORIGIN, "CERTFORGE_API_ORIGIN"),
-      }
-    : discoverApi(options.stage, region);
+  const api = apiOrigin(options.stage);
 
   // Expand-only migrations run before new code; this command never executes down migrations.
   runMigrations(endpoint, region);
   run("pnpm", ["build"], {
     env: {
       VITE_CERTFORGE_RUNTIME_MODE: "http",
-      VITE_CERTFORGE_API_BASE_URL: api.origin,
+      VITE_CERTFORGE_API_BASE_URL: api,
       VITE_CERTFORGE_COGNITO_HOSTED_UI_BASE_URL: ssmParameter(
         options.stage,
         "cognito-hosted-ui-base-url",
       ),
-      VITE_CERTFORGE_COGNITO_CLIENT_ID: ssmParameter(options.stage, "cognito-client-id"),
+      VITE_CERTFORGE_COGNITO_CLIENT_ID: ssmParameter(
+        options.stage,
+        "cognito-client-id",
+      ),
       VITE_CERTFORGE_AUTH_REDIRECT_PATH: "/auth/callback",
       VITE_CERTFORGE_AUTH_LOGOUT_PATH: "/login",
     },
   });
   run("node", ["scripts/verify-web-bundle.mjs"]);
-  deployLambda(options.stage, region, roleArn, endpoint);
-  const unpublishedVersion = latestPublishedVersion(options.stage, region);
-  invokeUnpublishedVersion(options.stage, region, unpublishedVersion, webOrigin);
-  const alias = ensureLiveAlias(options.stage, region, unpublishedVersion);
-  bindApiGatewayToAlias(options.stage, region, api.id, alias.functionArn);
+  const previousRevisionId = servingRevision(options.stage);
+  deployServerless("infra/serverless-web", options.stage, webApiRegion);
+  const revisionId = servingRevision(options.stage);
+  runDeployedSmoke(api, webOrigin);
   const webPreviousVersions = await deployWebAssets({ bucket, region, id });
   invalidateWeb(distributionId, region);
-  const catalog = await catalogCommit(api.origin, options.catalogFile);
-  runDeployedSmoke(api.origin, webOrigin);
+  deployServerless("infra/serverless", options.stage, region);
+  const catalog = await catalogCommit(api, options.catalogFile);
+  runDeployedSmoke(api, webOrigin);
   const manifest = {
     schemaVersion: manifestSchemaVersion,
     id,
     stage: options.stage,
     createdAt: new Date().toISOString(),
-    lambda: {
-      functionName: functionName(options.stage),
-      version: unpublishedVersion,
-      previousAliasVersion: alias.previousVersion,
+    webFunction: {
+      functionName: webFunctionName(options.stage),
+      revisionId,
+      previousRevisionId,
     },
     web: { bucket, distributionId, previousVersions: webPreviousVersions },
     catalog,
@@ -661,35 +477,26 @@ async function release(options) {
 }
 
 async function rollback(options) {
-  const region = process.env.AWS_REGION ?? "ap-northeast-2";
+  const region = dataRegion;
   const bucket = ssmParameter(options.stage, "web-bucket-name");
   const manifest = await readManifest(bucket, region, options.releaseId);
   if (manifest.stage !== options.stage)
     throw new Error("Release manifest stage does not match rollback stage.");
-  if (!manifest.lambda?.previousAliasVersion)
-    throw new Error("This release has no earlier live alias version to restore.");
+  if (!manifest.webFunction?.previousRevisionId)
+    throw new Error("This release has no earlier Web Function revision to restore.");
   const distributionId = ssmParameter(options.stage, "cloudfront-distribution-id");
   const webOrigin = httpsOrigin(
     ssmParameter(options.stage, "web-origin"),
     "web-origin SSM parameter",
   );
-  const api = process.env.CERTFORGE_API_ORIGIN
-    ? {
-        ...discoverApi(options.stage, region),
-        origin: httpsOrigin(process.env.CERTFORGE_API_ORIGIN, "CERTFORGE_API_ORIGIN"),
-      }
-    : discoverApi(options.stage, region);
-  const alias = ensureLiveAlias(
-    options.stage,
-    region,
-    manifest.lambda.previousAliasVersion,
-  );
-  bindApiGatewayToAlias(options.stage, region, api.id, alias.functionArn);
+  const api = apiOrigin(options.stage);
+  // Serverless pins the endpoint to each deployed revision, so the next release replaces this pin.
+  pinRevision(options.stage, manifest.webFunction.previousRevisionId);
   restoreWebAssets(bucket, region, manifest.web.previousVersions);
   invalidateWeb(distributionId, region);
   // Catalog rollback is a new validated revision; immutable Attempts and snapshots are never edited.
-  await catalogCommit(api.origin, options.catalogFile);
-  runDeployedSmoke(api.origin, webOrigin);
+  await catalogCommit(api, options.catalogFile);
+  runDeployedSmoke(api, webOrigin);
   process.stdout.write(`Rollback of release ${options.releaseId} completed.\n`);
 }
 

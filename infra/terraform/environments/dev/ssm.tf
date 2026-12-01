@@ -16,6 +16,7 @@ locals {
     "rate-limit-table-name"      = "Shared durable rate limit table for ${var.service_name} ${local.runtime_environment}"
     "rate-limit-policies"        = "JSON fixed-window rate limit policies for ${var.service_name} ${local.runtime_environment}"
     "api-origin"                 = "Optional HTTPS API origin for ${var.service_name} ${local.runtime_environment}"
+    "api-domain-name"            = "API custom domain served by the Web Function for ${var.service_name} ${local.runtime_environment}"
     "backup-recovery-policy"     = "Recovery policy declaration for ${var.service_name} ${local.runtime_environment}"
   }
 
@@ -39,7 +40,8 @@ locals {
     "backup-recovery-policy"     = "s3-versioning-noncurrent-${var.noncurrent_asset_retention_days}-days;dsql-provider-managed-pitr"
     },
     var.api_origin == null ? {} : {
-      "api-origin" = var.api_origin
+      "api-origin"      = var.api_origin
+      "api-domain-name" = trimprefix(var.api_origin, "https://")
     },
   )
 }

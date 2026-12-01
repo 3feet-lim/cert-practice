@@ -4,6 +4,7 @@ import { productionConfigurationFromEnvironment } from "./production.js";
 
 const environment = {
   STAGE: "prod",
+  AWS_REGION: "ap-northeast-1",
   DSQL_ENDPOINT: "cluster.dsql.ap-northeast-2.on.aws",
   DSQL_DATABASE: "postgres",
   DSQL_USER: "app",
@@ -29,6 +30,7 @@ describe("production runtime configuration", () => {
     expect(productionConfigurationFromEnvironment(environment)).toEqual({
       stage: "prod",
       dsqlEndpoint: environment.DSQL_ENDPOINT,
+      dsqlRegion: "ap-northeast-1",
       dsqlDatabase: "postgres",
       dsqlUser: "app",
       cognitoIssuer: environment.COGNITO_ISSUER,
@@ -36,6 +38,7 @@ describe("production runtime configuration", () => {
       webOrigin: environment.WEB_ORIGIN,
       markdownImageOrigins: ["https://images.example.test", "https://cdn.example.test"],
       rateLimitTable: "certforge-prod-rate-limit",
+      rateLimitRegion: "ap-northeast-1",
       rateLimitPolicies: {
         "admin-import": { maxRequests: 10, windowSeconds: 300 },
         "exam-start": { maxRequests: 20, windowSeconds: 60 },
@@ -46,6 +49,16 @@ describe("production runtime configuration", () => {
       telemetryNamespace: "CertForge/prod",
       telemetryService: "certforge-api",
     });
+  });
+
+  it("uses data-store regions that differ from the compute region when configured", () => {
+    const configuration = productionConfigurationFromEnvironment({
+      ...environment,
+      DSQL_REGION: "ap-northeast-2",
+      RATE_LIMIT_REGION: "ap-northeast-2",
+    });
+    expect(configuration.dsqlRegion).toBe("ap-northeast-2");
+    expect(configuration.rateLimitRegion).toBe("ap-northeast-2");
   });
 
   it("fails closed before database initialization when a protected-route setting is absent or unsafe", () => {

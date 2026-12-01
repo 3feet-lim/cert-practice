@@ -1,0 +1,193 @@
+org: 3feetlim
+app: certforge
+service: certforge-web-api
+configValidationMode: error
+
+# pg's CommonJS dynamic requires must remain executable in the bundle.
+build:
+  esbuild:
+    format: cjs
+
+stages:
+  default:
+    params:
+      # DSQL, DynamoDB and the SSM contract stay in Seoul until Web Functions launch there.
+      dataRegion: ap-northeast-2
+      dsqlDatabase: postgres
+      dsqlUser: app
+
+custom:
+  telemetryNamespace: CertForge/${sls:stage}
+  telemetryService: certforge-api
+  runbookBaseUrl: https://github.com/certforge/cert-practice/blob/main/infra/serverless/runbooks
+  runbooks:
+    api5xx: ${self:custom.runbookBaseUrl}/api-5xx.md
+    finalizeFailure: ${self:custom.runbookBaseUrl}/finalize-failure.md
+    importRollback: ${self:custom.runbookBaseUrl}/import-rollback.md
+    projectionLeak: ${self:custom.runbookBaseUrl}/projection-leak.md
+    dbLatency: ${self:custom.runbookBaseUrl}/db-latency.md
+
+provider:
+  name: aws
+  runtime: nodejs24.x
+  region: ${opt:region, "ap-northeast-1"}
+  stage: ${opt:stage, "dev"}
+  timeout: 29
+  logRetentionInDays: 30
+  iam:
+    # Terraform owns this permanent role.
+    role: ${ssm(${param:dataRegion}):/certforge/${sls:stage}/lambda-role-arn}
+  domains:
+    - name: ${ssm(${param:dataRegion}):/certforge/${sls:stage}/api-domain-name}
+      webApp: api
+  environment:
+    STAGE: ${sls:stage}
+    CERT_QUIZ_DATABASE_ADAPTER: dsql
+    DSQL_ENDPOINT: ${ssm(${param:dataRegion}):/certforge/${sls:stage}/dsql-endpoint}
+    DSQL_REGION: ${param:dataRegion}
+    DSQL_DATABASE: ${param:dsqlDatabase}
+    DSQL_USER: ${param:dsqlUser}
+    COGNITO_ISSUER: ${ssm(${param:dataRegion}):/certforge/${sls:stage}/cognito-issuer}
+    COGNITO_CLIENT_ID: ${ssm(${param:dataRegion}):/certforge/${sls:stage}/cognito-client-id}
+    WEB_ORIGIN: ${ssm(${param:dataRegion}):/certforge/${sls:stage}/web-origin}
+    MARKDOWN_IMAGE_ORIGINS: ${ssm(${param:dataRegion}):/certforge/${sls:stage}/markdown-image-origins}
+    RATE_LIMIT_TABLE: ${ssm(${param:dataRegion}):/certforge/${sls:stage}/rate-limit-table-name}
+    RATE_LIMIT_REGION: ${param:dataRegion}
+    RATE_LIMIT_POLICIES: ${ssm(${param:dataRegion}):/certforge/${sls:stage}/rate-limit-policies}
+    TELEMETRY_NAMESPACE: ${self:custom.telemetryNamespace}
+    TELEMETRY_SERVICE: ${self:custom.telemetryService}
+  stackTags:
+    Service: certforge
+    Environment: ${sls:stage}
+    ManagedBy: serverless-framework
+  tags:
+    Service: certforge
+    Environment: ${sls:stage}
+    ManagedBy: serverless-framework
+
+webApps:
+  api:
+    name: certforge-${sls:stage}-api-web
+    description: CertForge Hono API
+    entry: server.ts
+
+resources:
+  Resources:
+    OperationsDashboard:
+      Type: AWS::CloudWatch::Dashboard
+      Properties:
+        DashboardName: certforge-${sls:stage}-api-operations
+        DashboardBody:
+          Fn::Sub: |
+            {"widgets":[
+              {"type":"metric","properties":{"title":"API health","region":"${AWS::Region}","view":"timeSeries","stat":"Sum","period":300,"metrics":[["${self:custom.telemetryNamespace}","ApiRequests","Service","${self:custom.telemetryService}","Stage","${sls:stage}"],[".","Api5xx",".",".",".","."]]}},
+              {"type":"metric","properties":{"title":"Finalize failures","region":"${AWS::Region}","view":"timeSeries","stat":"Sum","period":300,"metrics":[["${self:custom.telemetryNamespace}","FinalizeFailures","Service","${self:custom.telemetryService}","Stage","${sls:stage}"]]}},
+              {"type":"metric","properties":{"title":"Practice cleanup","region":"${param:dataRegion}","view":"timeSeries","stat":"Sum","period":300,"metrics":[["${self:custom.telemetryNamespace}","CleanupFailures","Service","${self:custom.telemetryService}","Stage","${sls:stage}"],[".","CleanupDeleted",".",".",".","."]]}},
+              {"type":"metric","properties":{"title":"Import and projection guards","region":"${AWS::Region}","view":"timeSeries","stat":"Sum","period":300,"metrics":[["${self:custom.telemetryNamespace}","ImportRollbacks","Service","${self:custom.telemetryService}","Stage","${sls:stage}"],[".","ProjectionSchemaFailures",".",".",".","."]]}},
+              {"type":"metric","properties":{"title":"Database latency","region":"${AWS::Region}","view":"timeSeries","stat":"p95","period":300,"metrics":[["${self:custom.telemetryNamespace}","DbConnectLatencyMs","Service","${self:custom.telemetryService}","Stage","${sls:stage}"],[".","DbTransactionLatencyMs",".",".",".","."]]}}
+            ]}
+    Api5xxAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Metadata:
+        RunbookUrl: ${self:custom.runbooks.api5xx}
+      Properties:
+        AlarmName: certforge-${sls:stage}-api-5xx
+        AlarmDescription: '{"runbook":"${self:custom.runbooks.api5xx}","firstResponse":"Correlate request IDs and consider a Web Function revision rollback."}'
+        Namespace: ${self:custom.telemetryNamespace}
+        MetricName: Api5xx
+        Dimensions:
+          - Name: Service
+            Value: ${self:custom.telemetryService}
+          - Name: Stage
+            Value: ${sls:stage}
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        DatapointsToAlarm: 1
+        Threshold: 3
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+    FinalizeFailureAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Metadata:
+        RunbookUrl: ${self:custom.runbooks.finalizeFailure}
+      Properties:
+        AlarmName: certforge-${sls:stage}-finalize-failure
+        AlarmDescription: '{"runbook":"${self:custom.runbooks.finalizeFailure}","firstResponse":"Verify Attempt cardinality and retryable session state."}'
+        Namespace: ${self:custom.telemetryNamespace}
+        MetricName: FinalizeFailures
+        Dimensions:
+          - Name: Service
+            Value: ${self:custom.telemetryService}
+          - Name: Stage
+            Value: ${sls:stage}
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        DatapointsToAlarm: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+    ImportRollbackAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Metadata:
+        RunbookUrl: ${self:custom.runbooks.importRollback}
+      Properties:
+        AlarmName: certforge-${sls:stage}-import-rollback
+        AlarmDescription: '{"runbook":"${self:custom.runbooks.importRollback}","firstResponse":"Confirm catalog head and validation-token state before retrying."}'
+        Namespace: ${self:custom.telemetryNamespace}
+        MetricName: ImportRollbacks
+        Dimensions:
+          - Name: Service
+            Value: ${self:custom.telemetryService}
+          - Name: Stage
+            Value: ${sls:stage}
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        DatapointsToAlarm: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+    ProjectionLeakGuardAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Metadata:
+        RunbookUrl: ${self:custom.runbooks.projectionLeak}
+      Properties:
+        AlarmName: certforge-${sls:stage}-projection-leak-guard
+        AlarmDescription: '{"runbook":"${self:custom.runbooks.projectionLeak}","firstResponse":"Stop deployment progression and roll back without collecting response payloads."}'
+        Namespace: ${self:custom.telemetryNamespace}
+        MetricName: ProjectionSchemaFailures
+        Dimensions:
+          - Name: Service
+            Value: ${self:custom.telemetryService}
+          - Name: Stage
+            Value: ${sls:stage}
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        DatapointsToAlarm: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+    DbLatencyAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Metadata:
+        RunbookUrl: ${self:custom.runbooks.dbLatency}
+      Properties:
+        AlarmName: certforge-${sls:stage}-db-latency
+        AlarmDescription: '{"runbook":"${self:custom.runbooks.dbLatency}","firstResponse":"Inspect connector pool and query-plan evidence against the 500 ms gate."}'
+        Namespace: ${self:custom.telemetryNamespace}
+        MetricName: DbConnectLatencyMs
+        Dimensions:
+          - Name: Service
+            Value: ${self:custom.telemetryService}
+          - Name: Stage
+            Value: ${sls:stage}
+        ExtendedStatistic: p95
+        Period: 300
+        EvaluationPeriods: 3
+        DatapointsToAlarm: 3
+        Threshold: 500
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching

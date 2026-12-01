@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   DynamoDbRateLimiter,
   parseDurableRateLimitPolicies,
-  resolveTrustedApiGatewayClientIp,
+  resolveTrustedCloudFrontClientIp,
 } from "./durable-rate-limit.js";
 
 const policies = parseDurableRateLimitPolicies(
@@ -18,25 +18,16 @@ const policies = parseDurableRateLimitPolicies(
 );
 
 describe("durable rate limiting", () => {
-  it("accepts only API Gateway v2 sourceIp values, never forwarded headers", () => {
+  it("trusts only the CloudFront-appended viewer address, never client-supplied entries", () => {
+    expect(resolveTrustedCloudFrontClientIp("198.51.100.7, 130.176.0.1")).toBe(
+      "198.51.100.7",
+    );
     expect(
-      resolveTrustedApiGatewayClientIp({ http: { sourceIp: "198.51.100.7" } }),
-    ).toBe("198.51.100.7");
-    expect(
-      resolveTrustedApiGatewayClientIp({
-        http: { sourceIp: "2001:db8::7" },
-        headers: { "x-forwarded-for": "198.51.100.8" },
-      }),
+      resolveTrustedCloudFrontClientIp("203.0.113.9, 2001:db8::7, 130.176.0.1"),
     ).toBe("2001:db8::7");
-    expect(
-      resolveTrustedApiGatewayClientIp({
-        http: { sourceIp: "not-an-ip" },
-        headers: { "x-forwarded-for": "198.51.100.8" },
-      }),
-    ).toBeUndefined();
-    expect(
-      resolveTrustedApiGatewayClientIp({ identity: { sourceIp: "198.51.100.8" } }),
-    ).toBeUndefined();
+    expect(resolveTrustedCloudFrontClientIp("not-an-ip, 130.176.0.1")).toBeUndefined();
+    expect(resolveTrustedCloudFrontClientIp("130.176.0.1")).toBeUndefined();
+    expect(resolveTrustedCloudFrontClientIp(undefined)).toBeUndefined();
   });
 
   it("uses one atomic actor/IP transaction and returns the remaining window on a limit", async () => {

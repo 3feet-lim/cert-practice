@@ -14,7 +14,7 @@ import { CryptoUuidFactory } from "./adapters/crypto-random.js";
 import {
   DynamoDbRateLimiter,
   parseDurableRateLimitPolicies,
-  trustedApiGatewayClientIp,
+  trustedCloudFrontClientIp,
 } from "./durable-rate-limit.js";
 import { createApiSecurityConfiguration } from "./security.js";
 import {
@@ -29,6 +29,7 @@ type DeploymentStage = "dev" | "prod";
 export type ProductionRuntimeConfiguration = Readonly<{
   stage: DeploymentStage;
   dsqlEndpoint: string;
+  dsqlRegion: string;
   dsqlDatabase: string | undefined;
   dsqlUser: string | undefined;
   cognitoIssuer: string;
@@ -36,6 +37,7 @@ export type ProductionRuntimeConfiguration = Readonly<{
   webOrigin: string;
   markdownImageOrigins: readonly string[];
   rateLimitTable: string;
+  rateLimitRegion: string;
   rateLimitPolicies: ReturnType<typeof parseDurableRateLimitPolicies>;
   telemetryNamespace: string;
   telemetryService: string;
@@ -71,6 +73,8 @@ export function productionConfigurationFromEnvironment(
   return Object.freeze({
     stage,
     dsqlEndpoint: required(environment, "DSQL_ENDPOINT"),
+    dsqlRegion:
+      optional(environment, "DSQL_REGION") ?? required(environment, "AWS_REGION"),
     dsqlDatabase: optional(environment, "DSQL_DATABASE"),
     dsqlUser: optional(environment, "DSQL_USER"),
     cognitoIssuer: required(environment, "COGNITO_ISSUER"),
@@ -78,6 +82,8 @@ export function productionConfigurationFromEnvironment(
     webOrigin,
     markdownImageOrigins: Object.freeze(markdownImageOrigins),
     rateLimitTable: required(environment, "RATE_LIMIT_TABLE"),
+    rateLimitRegion:
+      optional(environment, "RATE_LIMIT_REGION") ?? required(environment, "AWS_REGION"),
     rateLimitPolicies: parseDurableRateLimitPolicies(
       required(environment, "RATE_LIMIT_POLICIES"),
     ),
@@ -107,7 +113,7 @@ export async function createProductionComposition(
     runtime = await initializeDsqlRuntime({
       pool: {
         endpoint: configuration.dsqlEndpoint,
-        region: required(environment, "AWS_REGION"),
+        region: configuration.dsqlRegion,
         database: configuration.dsqlDatabase,
         user: configuration.dsqlUser,
         ...(environment.PGSSLROOTCERT ? { caPath: environment.PGSSLROOTCERT } : {}),
@@ -145,6 +151,7 @@ export async function createProductionComposition(
   });
   const rateLimit = new DynamoDbRateLimiter({
     tableName: configuration.rateLimitTable,
+    region: configuration.rateLimitRegion,
     policies: configuration.rateLimitPolicies,
     now,
   });
@@ -163,7 +170,7 @@ export async function createProductionComposition(
         lifecycle,
         importService,
         rateLimit,
-        clientIp: trustedApiGatewayClientIp,
+        clientIp: trustedCloudFrontClientIp,
         telemetry,
       },
       security,
@@ -196,7 +203,7 @@ export async function createProductionComposition(
 
 let cachedComposition: Promise<ProductionComposition> | undefined;
 
-/** Reuses the authenticated DSQL pool and application graph across Lambda warm invocations. */
+/** Reuses the authenticated DSQL pool and application graph for the life of the process. */
 export function productionComposition(): Promise<ProductionComposition> {
   if (cachedComposition) return cachedComposition;
   cachedComposition = createProductionComposition().catch((error: unknown) => {

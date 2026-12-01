@@ -1,0 +1,16 @@
+{
+  "name": "@cert-forge/serverless-web",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "package:dev": "serverless package --stage dev --region ap-northeast-1",
+    "deploy:dev": "serverless deploy --stage dev --region ap-northeast-1",
+    "remove:dev": "serverless remove --stage dev --region ap-northeast-1"
+  },
+  "dependencies": {
+    "@cert-forge/api": "workspace:*"
+  },
+  "devDependencies": {
+    "serverless": "4.47.0"
+  }
+}

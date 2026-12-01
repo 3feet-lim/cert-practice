@@ -30,47 +30,33 @@ async function resolveApiOrigin() {
   const stage = process.env.CERTFORGE_STAGE ?? "dev";
   const region =
     process.env.CERTFORGE_REGION ?? process.env.AWS_REGION ?? "ap-northeast-2";
-  const stackName = `certforge-api-${stage}`;
+  const parameterName = `/certforge/${stage}/api-origin`;
   let stdout;
   try {
     ({ stdout } = await run(
       "aws",
       [
-        "cloudformation",
-        "describe-stacks",
-        "--stack-name",
-        stackName,
+        "ssm",
+        "get-parameter",
+        "--name",
+        parameterName,
         "--region",
         region,
+        "--query",
+        "Parameter.Value",
         "--output",
-        "json",
+        "text",
       ],
       { timeout: 15_000 },
     ));
   } catch (error) {
     throw new Error(
-      `Could not describe CloudFormation stack ${stackName} in ${region}: ${error.message}`,
-    );
-  }
-
-  let document;
-  try {
-    document = JSON.parse(stdout);
-  } catch (error) {
-    throw new Error(`CloudFormation returned invalid JSON: ${error.message}`);
-  }
-
-  const output = document?.Stacks?.[0]?.Outputs?.find(
-    ({ OutputKey }) => OutputKey === "HttpApiUrl",
-  );
-  if (!output?.OutputValue) {
-    throw new Error(
-      `CloudFormation stack ${stackName} in ${region} has no HttpApiUrl output.`,
+      `Could not read SSM parameter ${parameterName} in ${region}: ${error.message}`,
     );
   }
   return {
-    origin: optionalHttpsOrigin(output.OutputValue, `HttpApiUrl from ${stackName}`),
-    source: `CloudFormation stack ${stackName} (${region})`,
+    origin: optionalHttpsOrigin(stdout.trim(), parameterName),
+    source: `SSM parameter ${parameterName} (${region})`,
   };
 }
 
@@ -145,7 +131,7 @@ async function verifyCors(apiOrigin, webOrigin) {
   }
   expectHeader(preflight, "access-control-allow-origin", webOrigin);
 
-  // JWT authorizer rejections bypass Hono, so gateway-level CORS must cover them.
+  // Hono rejects missing tokens itself, so the rejection must still carry CORS headers.
   const unauthenticated = await request(`${apiOrigin}/v1/me/approval`, {
     headers: { Origin: webOrigin },
   });

@@ -20,7 +20,6 @@ jobs:
     environment: release-dev
     env:
       CERTFORGE_STAGE: dev
-      CERTFORGE_REGION: ap-northeast-2
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -49,21 +48,19 @@ jobs:
           export CERTFORGE_LAMBDA_ROLE_ARN="$(aws ssm get-parameter --name /certforge/dev/lambda-role-arn --query Parameter.Value --output text)"
           export CERTFORGE_APP_DB_ROLE=app
           pnpm --filter @cert-forge/db run migrate:deploy
-      - name: Deploy DEV Serverless API
+      - name: Deploy DEV Web Function API
         env:
           SERVERLESS_ACCESS_KEY: ${{ secrets.SERVERLESS_ACCESS_KEY }}
-        run: |
-          export CERTFORGE_LAMBDA_ROLE_ARN="$(aws ssm get-parameter --name /certforge/dev/lambda-role-arn --query Parameter.Value --output text)"
-          export CERTFORGE_DSQL_ENDPOINT="$(aws ssm get-parameter --name /certforge/dev/dsql-endpoint --query Parameter.Value --output text)"
-          pnpm --dir infra/serverless exec node run-serverless.mjs deploy --stage dev --region ap-northeast-2 --param="lambdaRoleArn=$CERTFORGE_LAMBDA_ROLE_ARN" --param="databaseEndpoint=$CERTFORGE_DSQL_ENDPOINT"
+        run: pnpm --dir infra/serverless-web exec serverless deploy --stage dev --region ap-northeast-1
       - name: Smoke deployed DEV infrastructure
         run: |
+          export CERTFORGE_DEPLOYED_API_ORIGIN="$(aws ssm get-parameter --name /certforge/dev/api-origin --query Parameter.Value --output text)"
           export CERTFORGE_DEPLOYED_WEB_ORIGIN="$(aws ssm get-parameter --name /certforge/dev/web-origin --query Parameter.Value --output text)"
           pnpm infra:smoke
       - name: Resolve DEV SPA runtime configuration
         id: web-runtime
         run: |
-          api_base_url="$(aws cloudformation describe-stacks --stack-name certforge-api-dev --query "Stacks[0].Outputs[?OutputKey=='HttpApiUrl'].OutputValue | [0]" --output text)"
+          api_base_url="$(aws ssm get-parameter --name /certforge/dev/api-origin --query Parameter.Value --output text)"
           cognito_hosted_ui_base_url="$(aws ssm get-parameter --name /certforge/dev/cognito-hosted-ui-base-url --query Parameter.Value --output text)"
           cognito_client_id="$(aws ssm get-parameter --name /certforge/dev/cognito-client-id --query Parameter.Value --output text)"
           test -n "$api_base_url" && test "$api_base_url" != "None"
@@ -103,3 +100,7 @@ jobs:
         run: |
           invalidation_id="$(aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --paths / /index.html /404.html /favicon.svg /robots.txt '/assets/*' --query 'Invalidation.Id' --output text)"
           aws cloudfront wait invalidation-completed --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --id "$invalidation_id"
+      - name: Deploy DEV scheduled jobs
+        env:
+          SERVERLESS_ACCESS_KEY: ${{ secrets.SERVERLESS_ACCESS_KEY }}
+        run: pnpm --dir infra/serverless exec serverless deploy --stage dev --region ap-northeast-2

@@ -1,6 +1,6 @@
 # Terraform infrastructure
 
-Terraform owns CertForge's persistent infrastructure: Aurora DSQL, Cognito, the optional Google identity-provider binding, private versioned SPA storage, CloudFront, optional Route 53 aliases, the stage SSM deployment contract, and permanent Lambda execution roles. Each environment root owns the application runtime directly in role-specific `cognito.tf`, `web_delivery.tf`, `rate_limit.tf`, and `ssm.tf` files; only DSQL remains a shared module. Serverless Framework owns only Lambda/API Gateway/EventBridge resources and consumes this contract; neither tool creates the other's resources.
+Terraform owns CertForge's persistent infrastructure: Aurora DSQL, Cognito, the optional Google identity-provider binding, private versioned SPA storage, CloudFront, optional Route 53 aliases, the stage SSM deployment contract, and permanent Lambda execution roles. Each environment root owns the application runtime directly in role-specific `cognito.tf`, `web_delivery.tf`, `rate_limit.tf`, and `ssm.tf` files; only DSQL remains a shared module. Serverless Framework owns only the Lambda Web Function API (with its CloudFront custom domain) and the EventBridge job, and consumes this contract; neither tool creates the other's resources.
 
 ## Roots and state
 

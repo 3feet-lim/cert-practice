@@ -41,7 +41,7 @@
     "infra:validate": "node scripts/validate-infrastructure.mjs",
     "infra:plan": "node scripts/validate-infrastructure.mjs --plan",
     "infra:package": "node scripts/validate-infrastructure.mjs --package",
-    "api:local": "pnpm --dir infra/serverless run offline:dev",
+    "api:local": "pnpm --filter @cert-forge/api build && CERTFORGE_LOCAL_EMULATION=true node --input-type=module -e \"import('./apps/api/dist/server.js').then((m) => m.startServer())\"",
     "api:local:health": "node scripts/local-api-health.mjs",
     "infra:smoke": "node scripts/deployed-infrastructure-smoke.mjs",
     "release:apply": "node scripts/release-automation.mjs release",

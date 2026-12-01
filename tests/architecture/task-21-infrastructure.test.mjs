@@ -45,6 +45,7 @@ const runtimeResourceAddresses = [
 test("Task 21 keeps Terraform stateful resources separate from Serverless routes and jobs", async () => {
   const [
     serverless,
+    webServerless,
     devRoot,
     prodRoot,
     dsqlModule,
@@ -60,6 +61,7 @@ test("Task 21 keeps Terraform stateful resources separate from Serverless routes
     prodMoved,
   ] = await Promise.all([
     source("infra/serverless/serverless.yml"),
+    source("infra/serverless-web/serverless.yml"),
     source("infra/terraform/environments/dev/main.tf"),
     source("infra/terraform/environments/prod/main.tf"),
     source("infra/terraform/modules/dsql/main.tf"),
@@ -119,59 +121,48 @@ test("Task 21 keeps Terraform stateful resources separate from Serverless routes
   }
   await assert.rejects(access(`${root}/infra/terraform/modules/application-runtime`));
 
+  for (const config of [serverless, webServerless]) {
+    assert.match(
+      config,
+      /build:\s+esbuild:\s+format: cjs/,
+      "Serverless must emit a CommonJS bundle so pg dynamic requires remain executable",
+    );
+    assert.doesNotMatch(config, /aws_cognito_user_pool|aws_dsql_cluster|aws_s3_bucket/);
+    assert.doesNotMatch(config, /httpApi|serverless-offline/);
+  }
   assert.match(
     serverless,
-    /build:\s+esbuild:\s+format: cjs/,
-    "Serverless must emit a CommonJS handler so pg dynamic requires remain executable",
-  );
-  assert.match(
-    serverless,
-    /iam:\s+# Terraform owns[\s\S]*role: \$\{env:CERTFORGE_LAMBDA_ROLE_ARN, ssm:\/certforge\/\$\{sls:stage\}\/lambda-role-arn\}/,
-  );
-  assert.match(
-    serverless,
-    /COGNITO_ISSUER: \$\{env:CERTFORGE_COGNITO_ISSUER, ssm:\/certforge\/\$\{sls:stage\}\/cognito-issuer\}/,
-  );
-  assert.match(
-    serverless,
-    /WEB_ORIGIN: \$\{env:CERTFORGE_WEB_ORIGIN, ssm:\/certforge\/\$\{sls:stage\}\/web-origin\}/,
-  );
-  assert.match(
-    serverless,
-    /MARKDOWN_IMAGE_ORIGINS: \$\{env:CERTFORGE_MARKDOWN_IMAGE_ORIGINS, ssm:\/certforge\/\$\{sls:stage\}\/markdown-image-origins\}/,
-  );
-  assert.match(
-    serverless,
-    /RATE_LIMIT_TABLE: \$\{env:CERTFORGE_RATE_LIMIT_TABLE, ssm:\/certforge\/\$\{sls:stage\}\/rate-limit-table-name\}/,
-  );
-  assert.match(
-    serverless,
-    /RATE_LIMIT_POLICIES: \$\{env:CERTFORGE_RATE_LIMIT_POLICIES, ssm:\/certforge\/\$\{sls:stage\}\/rate-limit-policies\}/,
-  );
-  assert.match(serverless, /type: jwt/);
-  assert.match(
-    serverless,
-    /httpApi:[\s\S]*?cors:[\s\S]*?allowedOrigins:[\s\S]*?\$\{env:CERTFORGE_WEB_ORIGIN, ssm:\/certforge\/\$\{sls:stage\}\/web-origin\}[\s\S]*?allowedHeaders:[\s\S]*?authorization[\s\S]*?content-type[\s\S]*?x-request-id[\s\S]*?allowedMethods:[\s\S]*?GET[\s\S]*?POST[\s\S]*?PATCH[\s\S]*?OPTIONS/,
-    "Gateway CORS must use the Terraform-published exact SPA origin and browser request headers.",
-  );
-  assert.doesNotMatch(
-    serverless,
-    /allowedOrigins:[\s\S]*?- \*|allowedOrigins:[\s\S]*?- ['"]\*['"]/,
-    "Gateway CORS must never allow wildcard origins.",
-  );
-  assert.match(serverless, /path: \/v1\/\{proxy\+\}/);
-  assert.match(serverless, /method: "\*"/);
-  assert.match(
-    serverless,
-    /path: \/v1\/\{proxy\+\}\s+method: OPTIONS/,
-    "A public Lambda route must run Hono's exact-origin preflight policy.",
+    /iam:\s+# Terraform owns[\s\S]*role: \$\{ssm:\/certforge\/\$\{sls:stage\}\/lambda-role-arn\}/,
   );
   assert.match(serverless, /eventBridge:[\s\S]*schedule: rate\(1 hour\)/);
   assert.match(serverless, /handler: handler\.practiceRetentionHandler/);
-  assert.doesNotMatch(
-    serverless,
-    /aws_cognito_user_pool|aws_dsql_cluster|aws_s3_bucket/,
+
+  const seoulSsm = (name) =>
+    new RegExp(
+      `\\$\\{ssm\\(\\$\\{param:dataRegion\\}\\):\\/certforge\\/\\$\\{sls:stage\\}\\/${name}\\}`,
+    );
+  assert.match(webServerless, /region: \$\{opt:region, "ap-northeast-1"\}/);
+  assert.match(webServerless, /dataRegion: ap-northeast-2/);
+  assert.match(webServerless, /runtime: nodejs24\.x/);
+  assert.match(webServerless, /webApps:\s+api:[\s\S]*?entry: server\.ts/);
+  assert.match(
+    webServerless,
+    /domains:\s+- name: \$\{ssm\(\$\{param:dataRegion\}\):\/certforge\/\$\{sls:stage\}\/api-domain-name\}\s+webApp: api/,
   );
+  for (const parameter of [
+    "lambda-role-arn",
+    "dsql-endpoint",
+    "cognito-issuer",
+    "cognito-client-id",
+    "web-origin",
+    "markdown-image-origins",
+    "rate-limit-table-name",
+    "rate-limit-policies",
+  ])
+    assert.match(webServerless, seoulSsm(parameter));
+  assert.match(webServerless, /DSQL_REGION: \$\{param:dataRegion\}/);
+  assert.match(webServerless, /RATE_LIMIT_REGION: \$\{param:dataRegion\}/);
+  assert.doesNotMatch(webServerless, /authorizer|NODE_OPTIONS/);
 });
 
 test("Task 21 SSM contract keeps API origin optional and Markdown image origins fail closed", async () => {
@@ -196,7 +187,7 @@ test("Task 21 SSM contract keeps API origin optional and Markdown image origins 
     );
     assert.match(
       ssm,
-      /runtime_parameter_values = merge\([\s\S]*?var\.api_origin == null \? \{\} : \{\s*"api-origin" = var\.api_origin/,
+      /runtime_parameter_values = merge\([\s\S]*?var\.api_origin == null \? \{\} : \{\s*"api-origin"\s+= var\.api_origin/,
     );
     assert.doesNotMatch(ssm, /"api-origin"\s+= var\.api_origin == null \? ""/);
     assert.match(
@@ -207,12 +198,12 @@ test("Task 21 SSM contract keeps API origin optional and Markdown image origins 
 });
 
 test("Task 21 EventBridge cleanup architecture cannot create an exam Attempt", async () => {
-  const [lambda, production] = await Promise.all([
-    source("apps/api/src/lambda.ts"),
+  const [retention, production] = await Promise.all([
+    source("apps/api/src/retention.ts"),
     source("apps/api/src/production.ts"),
   ]);
 
-  const cleanupHandler = lambda.match(
+  const cleanupHandler = retention.match(
     /export async function practiceRetentionHandler\(\)[\s\S]*?\n\}/,
   )?.[0];
   assert.ok(cleanupHandler, "practice retention handler must be exported");
@@ -255,29 +246,32 @@ test("Task 21 production root requires remote state and preserves recovery prote
 });
 
 test("Task 21 provisions CloudWatch telemetry, actionable alarms, and machine-readable runbooks", async () => {
-  const [serverless, runbooks, telemetry, production] = await Promise.all([
+  const [jobs, web, runbooks, telemetry, production] = await Promise.all([
     source("infra/serverless/serverless.yml"),
+    source("infra/serverless-web/serverless.yml"),
     source("infra/serverless/runbooks.json"),
     source("apps/api/src/telemetry.ts"),
     source("apps/api/src/production.ts"),
   ]);
 
-  assert.match(
-    serverless,
-    /TELEMETRY_NAMESPACE: \$\{self:custom\.telemetryNamespace\}/,
-  );
-  assert.match(serverless, /TELEMETRY_SERVICE: \$\{self:custom\.telemetryService\}/);
-  assert.match(serverless, /Type: AWS::CloudWatch::Dashboard/);
+  const serverless = `${web}\n${jobs}`;
+  for (const config of [jobs, web]) {
+    assert.match(config, /TELEMETRY_NAMESPACE: \$\{self:custom\.telemetryNamespace\}/);
+    assert.match(config, /TELEMETRY_SERVICE: \$\{self:custom\.telemetryService\}/);
+    assert.match(config, /RunbookUrl: \$\{self:custom\.runbooks\./);
+  }
+  assert.match(web, /Type: AWS::CloudWatch::Dashboard/);
   for (const alarm of [
     "Api5xxAlarm",
     "FinalizeFailureAlarm",
-    "CleanupFailureAlarm",
     "ImportRollbackAlarm",
     "ProjectionLeakGuardAlarm",
     "DbLatencyAlarm",
-    "BudgetAlarm",
   ]) {
-    assert.match(serverless, new RegExp(`^    ${alarm}:`, "m"));
+    assert.match(web, new RegExp(`^    ${alarm}:`, "m"));
+  }
+  for (const alarm of ["CleanupFailureAlarm", "BudgetAlarm"]) {
+    assert.match(jobs, new RegExp(`^    ${alarm}:`, "m"));
   }
   assert.match(serverless, /MetricName: Api5xx/);
   assert.match(serverless, /MetricName: FinalizeFailures/);
@@ -286,7 +280,6 @@ test("Task 21 provisions CloudWatch telemetry, actionable alarms, and machine-re
   assert.match(serverless, /MetricName: ProjectionSchemaFailures/);
   assert.match(serverless, /MetricName: DbConnectLatencyMs/);
   assert.match(serverless, /Namespace: AWS\/Billing/);
-  assert.match(serverless, /RunbookUrl: \$\{self:custom\.runbooks\./);
   assert.match(runbooks, /"api-5xx"/);
   assert.match(runbooks, /"projection-leak"/);
 
@@ -333,7 +326,18 @@ test("DEV GitHub Actions deployment trusts repository-wide OIDC subjects with ac
   assert.match(role, /ServerlessDeploymentBucketName/);
   assert.match(role, /cloudformation:DescribeStacks/);
   assert.match(role, /lambda:UpdateFunctionCode/);
-  assert.match(role, /apigateway:POST/);
+  assert.match(role, /lambda:CreateWebFunction/);
+  assert.match(role, /lambda:UpdateWebFunctionEndpoint/);
+  assert.match(role, /lambda:PutResourcePolicy/);
+  assert.match(role, /web-function\/\$\{var\.service_name\}-dev-\*/);
+  assert.match(
+    role,
+    /github_actions_dev_deploy_regions\s+= \[var\.aws_region, var\.web_api_region\]/,
+  );
+  assert.doesNotMatch(
+    role,
+    /lambda:(CreateAlias|UpdateAlias|GetAlias)|apigateway:POST/,
+  );
   assert.match(role, /iam:PassRole/);
   assert.match(role, /iam:PassedToService/);
   assert.match(role, /aws_iam_role\.api_lambda_execution\.arn/);
@@ -349,6 +353,10 @@ test("DEV GitHub Actions deployment trusts repository-wide OIDC subjects with ac
   assert.match(
     role,
     /github_actions_dev_framework_bucket_arn\s+= "arn:\$\{data\.aws_partition\.current\.partition\}:s3:::serverless-framework-deployments-\$\{var\.aws_region\}-\*"/,
+  );
+  assert.match(
+    role,
+    /github_actions_dev_web_framework_bucket_arn\s+= "arn:\$\{data\.aws_partition\.current\.partition\}:s3:::serverless-framework-deployments-\$\{var\.web_api_region\}-\*"/,
   );
   assert.match(role, /sid\s+= "ManageServerlessFrameworkDeploymentBucket"/);
   assert.match(role, /actions\s+= \["s3:\*"\]/);
@@ -394,8 +402,21 @@ test("DEV GitHub Actions deployment trusts repository-wide OIDC subjects with ac
   assert.match(workflow, /pnpm --filter @cert-forge\/db run migrate:deploy/);
   assert.ok(
     workflow.indexOf("Apply and verify DEV DSQL migrations") <
-      workflow.indexOf("Deploy DEV Serverless API"),
-    "DEV migrations must finish before Serverless API deployment",
+      workflow.indexOf("Deploy DEV Web Function API"),
+    "DEV migrations must finish before the Web Function API deployment",
+  );
+  assert.match(
+    workflow,
+    /pnpm --dir infra\/serverless-web exec serverless deploy --stage dev --region ap-northeast-1/,
+  );
+  assert.match(
+    workflow,
+    /pnpm --dir infra\/serverless exec serverless deploy --stage dev --region ap-northeast-2/,
+  );
+  assert.ok(
+    workflow.indexOf("Invalidate DEV SPA distribution") <
+      workflow.indexOf("Deploy DEV scheduled jobs"),
+    "The Seoul jobs stack, which drops the former HTTP API, deploys after the SPA switches APIs",
   );
   assert.match(role, /sid\s+= "ConnectToDevDsqlAsMigrationAdmin"/);
   assert.match(role, /actions\s+= \["dsql:DbConnectAdmin"\]/);
@@ -403,9 +424,8 @@ test("DEV GitHub Actions deployment trusts repository-wide OIDC subjects with ac
   assert.match(workflow, /Resolve DEV SPA runtime configuration/);
   assert.match(
     workflow,
-    /cloudformation describe-stacks --stack-name certforge-api-dev/,
+    /api_base_url="\$\(aws ssm get-parameter --name \/certforge\/dev\/api-origin/,
   );
-  assert.match(workflow, /OutputKey=='HttpApiUrl'/);
   assert.match(workflow, /\/certforge\/dev\/cognito-hosted-ui-base-url/);
   assert.match(workflow, /\/certforge\/dev\/cognito-client-id/);
   assert.match(workflow, /VITE_CERTFORGE_RUNTIME_MODE: http/);
@@ -448,9 +468,9 @@ test("DEV GitHub Actions deployment trusts repository-wide OIDC subjects with ac
     /sid = "InvalidateDevWebDistribution"[\s\S]*?"cloudfront:CreateInvalidation"[\s\S]*?"cloudfront:GetInvalidation"/,
   );
   assert.match(role, /resources = \[aws_cloudfront_distribution\.web\.arn\]/);
-  assert.doesNotMatch(
+  assert.match(
     role,
-    /cloudfront:(UpdateDistribution|CreateDistribution|DeleteDistribution)/,
+    /sid\s+= "KeepTerraformWebDistributionReadOnly"\s+effect\s+= "Deny"[\s\S]*?"cloudfront:UpdateDistribution",\s*\]\s*resources = \[aws_cloudfront_distribution\.web\.arn\]/,
   );
   assert.match(
     documentation,

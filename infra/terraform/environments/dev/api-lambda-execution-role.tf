@@ -3,9 +3,15 @@ data "aws_partition" "current" {}
 data "aws_caller_identity" "current" {}
 
 locals {
-  api_lambda_function_name = "${var.service_name}-dev-api"
+  api_lambda_function_name = "${var.service_name}-dev-api-web"
   api_lambda_role_name     = "${var.service_name}-dev-api-lambda-execution"
-  api_lambda_log_group_arn = "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${local.api_lambda_function_name}:*"
+  api_web_log_group_arn    = "arn:${data.aws_partition.current.partition}:logs:${var.web_api_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/web/${local.api_lambda_function_name}"
+  retention_log_group_arn  = "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda/${var.service_name}-dev-practice-retention:*"
+  api_lambda_log_group_arns = [
+    "${local.api_web_log_group_arn}:*",
+    "${local.api_web_log_group_arn}.local:*",
+    local.retention_log_group_arn,
+  ]
 }
 
 data "aws_iam_policy_document" "api_lambda_assume_role" {
@@ -67,7 +73,7 @@ data "aws_iam_policy_document" "api_lambda_runtime" {
       "logs:CreateLogStream",
       "logs:PutLogEvents",
     ]
-    resources = [local.api_lambda_log_group_arn]
+    resources = local.api_lambda_log_group_arns
   }
 }
 
