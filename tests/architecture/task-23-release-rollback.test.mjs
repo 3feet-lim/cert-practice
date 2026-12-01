@@ -28,7 +28,7 @@ test("Task 23.6 release automation orders expand migration, Web Function deploy 
   );
   assert.match(
     script,
-    /runMigrations\(endpoint, region\);[\s\S]*?servingRevision\([\s\S]*?deployServerless\("infra\/serverless-web"[\s\S]*?followLatestRevision\([\s\S]*?runDeployedSmoke\([\s\S]*?deployWebAssets\([\s\S]*?deployServerless\("infra\/serverless"[\s\S]*?catalogCommit\([\s\S]*?runDeployedSmoke\(/,
+    /runMigrations\(endpoint, region\);[\s\S]*?servingRevision\([\s\S]*?deployServerless\("infra\/serverless-web"[\s\S]*?runDeployedSmoke\([\s\S]*?deployWebAssets\([\s\S]*?deployServerless\("infra\/serverless"[\s\S]*?catalogCommit\([\s\S]*?runDeployedSmoke\(/,
   );
   assert.match(script, /"lambda-web",\s*\n\s*"list-web-function-endpoints"/);
   assert.match(script, /releases\/\$\{id\}\/web/);

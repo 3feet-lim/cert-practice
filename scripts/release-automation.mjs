@@ -186,11 +186,6 @@ function updateEndpoint(stage, routing) {
   aws(["lambda-web", "wait", "web-function-endpoint-updated", ...target]);
 }
 
-function followLatestRevision(stage) {
-  if (webFunctionEndpoint(stage).autoDeploymentMode !== "LatestRevision")
-    updateEndpoint(stage, ["--auto-deployment-mode", "LatestRevision"]);
-}
-
 function pinRevision(stage, revisionId) {
   updateEndpoint(stage, [
     "--auto-deployment-mode",
@@ -455,7 +450,6 @@ async function release(options) {
   run("node", ["scripts/verify-web-bundle.mjs"]);
   const previousRevisionId = servingRevision(options.stage);
   deployServerless("infra/serverless-web", options.stage, webApiRegion);
-  followLatestRevision(options.stage);
   const revisionId = servingRevision(options.stage);
   runDeployedSmoke(api, webOrigin);
   const webPreviousVersions = await deployWebAssets({ bucket, region, id });
@@ -496,7 +490,7 @@ async function rollback(options) {
     "web-origin SSM parameter",
   );
   const api = apiOrigin(options.stage);
-  // The endpoint stays pinned until the next release switches it back to LatestRevision.
+  // Serverless pins the endpoint to each deployed revision, so the next release replaces this pin.
   pinRevision(options.stage, manifest.webFunction.previousRevisionId);
   restoreWebAssets(bucket, region, manifest.web.previousVersions);
   invalidateWeb(distributionId, region);
